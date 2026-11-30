@@ -661,3 +661,36 @@ func TestWebAuthSettingsDefaultAndPersist(t *testing.T) {
 		t.Fatalf("normalized Username = %q, want %q", got.Username, DefaultWebAuthUsername)
 	}
 }
+
+func TestDesktopTrayAndLanControlSettingsPersistence(t *testing.T) {
+	t.Setenv("MUSIC_DL_CONFIG_DB", filepath.Join(t.TempDir(), "settings.db"))
+	_ = CloseConfigDB()
+	t.Cleanup(func() {
+		_ = CloseConfigDB()
+	})
+
+	defaults := GetWebSettings()
+	if !defaults.CloseToTray {
+		t.Fatalf("default CloseToTray = false, want true")
+	}
+	if defaults.AutoStart || defaults.StartMinimized || defaults.LanControlEnabled || defaults.NormalizePlaybackVolume {
+		t.Fatalf("unexpected non-default desktop/LAN flags: %+v", defaults)
+	}
+
+	defaults.CloseToTray = false
+	defaults.AutoStart = true
+	defaults.StartMinimized = true
+	defaults.LanControlEnabled = true
+	defaults.NormalizePlaybackVolume = true
+	if err := SaveWebSettings(defaults); err != nil {
+		t.Fatalf("SaveWebSettings: %v", err)
+	}
+
+	got := GetWebSettings()
+	if got.CloseToTray {
+		t.Fatalf("saved CloseToTray = true, want false")
+	}
+	if !got.AutoStart || !got.StartMinimized || !got.LanControlEnabled || !got.NormalizePlaybackVolume {
+		t.Fatalf("saved desktop/LAN/normalization flags not persisted: %+v", got)
+	}
+}

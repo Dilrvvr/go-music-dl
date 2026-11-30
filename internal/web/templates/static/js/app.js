@@ -154,12 +154,18 @@ let webSettings = {
   themeMode: DEFAULT_THEME_MODE,
   accentColor: DEFAULT_ACCENT_COLOR,
   lyricHighlightColor: DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+  closeToTray: true,
+  autoStart: false,
+  startMinimized: false,
+  lanControlEnabled: false,
+  normalizePlaybackVolume: false,
 };
 
 let appearancePreviewSettings = null;
 let audioQualityChoices = {};
 let audioQualityOptions = {};
 let audioQualityWarnings = {};
+let lanControlRuntime = null;
 
 function normalizeWebSettings(raw) {
   const next = {
@@ -207,6 +213,11 @@ function normalizeWebSettings(raw) {
     themeMode: DEFAULT_THEME_MODE,
     accentColor: DEFAULT_ACCENT_COLOR,
     lyricHighlightColor: DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+    closeToTray: true,
+    autoStart: false,
+    startMinimized: false,
+    lanControlEnabled: false,
+    normalizePlaybackVolume: false,
   };
 
   if (!raw || typeof raw !== "object") {
@@ -366,6 +377,21 @@ function normalizeWebSettings(raw) {
     raw.lyricHighlightColor,
     DEFAULT_LYRIC_HIGHLIGHT_COLOR,
   );
+  if (typeof raw.closeToTray === "boolean") {
+    next.closeToTray = raw.closeToTray;
+  }
+  if (typeof raw.autoStart === "boolean") {
+    next.autoStart = raw.autoStart;
+  }
+  if (typeof raw.startMinimized === "boolean") {
+    next.startMinimized = raw.startMinimized;
+  }
+  if (typeof raw.lanControlEnabled === "boolean") {
+    next.lanControlEnabled = raw.lanControlEnabled;
+  }
+  if (typeof raw.normalizePlaybackVolume === "boolean") {
+    next.normalizePlaybackVolume = raw.normalizePlaybackVolume;
+  }
   return next;
 }
 
@@ -1514,6 +1540,12 @@ function applyWebSettings(settings) {
   if (floatingLyricsToggle) {
     floatingLyricsToggle.checked = !webSettings.disableFloatingLyrics;
   }
+  const normalizeVolumeToggle = document.getElementById(
+    "setting-normalize-playback-volume",
+  );
+  if (normalizeVolumeToggle) {
+    normalizeVolumeToggle.checked = !!webSettings.normalizePlaybackVolume;
+  }
   bindLyricFontSettingEvents();
   syncLyricAppearanceControls();
   bindAppearanceSettingEvents();
@@ -1606,8 +1638,16 @@ function applyWebSettings(settings) {
     vgExportVideoToggle.checked = webSettings.vgExportVideo;
   }
 
+  if (settings && typeof settings === "object" && settings.lanControl) {
+    lanControlRuntime = settings.lanControl;
+  }
+  syncDesktopAndLanSettingsUI();
+
   applyVideoGenFeatureVisibility();
   syncFloatingLyricsSetting();
+  if (typeof syncPlaybackVolumeNormalizer === "function") {
+    syncPlaybackVolumeNormalizer();
+  }
   refreshDownloadLinks();
   if (webSettings.autoSwitchInvalidSources) {
     if (!wasAutoSwitchInvalidSourcesEnabled) {
@@ -1617,6 +1657,148 @@ function applyWebSettings(settings) {
   } else {
     clearAutoSwitchInvalidTimer();
   }
+}
+
+function isLoopbackPageHost() {
+  const host = String(window.location.hostname || "").toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+function copyLanUrlText(url) {
+  if (!url) return;
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(url).then(
+      () => showToast("已复制地址", url, "success", 3000),
+      () => showToast("请手动复制", url, "info", 4000),
+    );
+    return;
+  }
+  const input = document.createElement("input");
+  input.value = url;
+  document.body.appendChild(input);
+  input.select();
+  try {
+    document.execCommand("copy");
+    showToast("已复制地址", url, "success", 3000);
+  } catch (_) {
+    showToast("请手动复制", url, "info", 4000);
+  } finally {
+    input.remove();
+  }
+}
+
+function renderLanControlBanner() {
+  const existing = document.getElementById("lan-remote-quick-banner");
+  const shouldShow =
+    Boolean(lanControlRuntime?.desktopMode) &&
+    Boolean(lanControlRuntime?.enabled) &&
+    !isLoopbackPageHost() &&
+    !sessionStorage.getItem("musicdl:lanBannerDismissed");
+
+  if (!shouldShow) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+
+  const banner = document.createElement("div");
+  banner.id = "lan-remote-quick-banner";
+  banner.className = "lan-remote-quick-banner";
+  banner.innerHTML =
+    '<span class="lan-remote-banner-text"><i class="fa-solid fa-tower-broadcast"></i> 正在通过局域网访问，切换到遥控器可直接控制宿主播放器</span>' +
+    `<a class="lan-remote-banner-btn" href="${API_ROOT}/remote"><i class="fa-solid fa-gamepad"></i> 打开遥控器</a>` +
+    '<button type="button" class="lan-remote-banner-close" aria-label="关闭提示"><i class="fa-solid fa-xmark"></i></button>';
+  banner.querySelector(".lan-remote-banner-close")?.addEventListener("click", () => {
+    sessionStorage.setItem("musicdl:lanBannerDismissed", "1");
+    banner.remove();
+  });
+  document.body.prepend(banner);
+}
+
+function syncDesktopAndLanSettingsUI() {
+  const section = document.getElementById("desktop-lan-settings-section");
+  const winGroup = document.getElementById("windows-desktop-settings-group");
+  const closeToTrayToggle = document.getElementById("setting-close-to-tray");
+  const autoStartToggle = document.getElementById("setting-auto-start");
+  const startMinimizedToggle = document.getElementById("setting-start-minimized");
+  const lanToggle = document.getElementById("setting-lan-control-enabled");
+  const urlsBox = document.getElementById("setting-lan-control-urls");
+
+  if (closeToTrayToggle) closeToTrayToggle.checked = !!webSettings.closeToTray;
+  if (autoStartToggle) autoStartToggle.checked = !!webSettings.autoStart;
+  if (startMinimizedToggle) startMinimizedToggle.checked = !!webSettings.startMinimized;
+  if (lanToggle) lanToggle.checked = !!webSettings.lanControlEnabled;
+
+  if (typeof window.musicDlDesktopSettings === "function") {
+    try {
+      window.musicDlDesktopSettings({
+        closeToTray: !!webSettings.closeToTray,
+        autoStart: !!webSettings.autoStart,
+        startMinimized: !!webSettings.startMinimized,
+        lanControlEnabled: !!webSettings.lanControlEnabled,
+      });
+    } catch (_) {}
+  }
+
+  const info = lanControlRuntime;
+  if (section) {
+    section.style.display = info?.desktopMode ? "block" : "none";
+  }
+  if (winGroup) {
+    winGroup.style.display =
+      info?.desktopMode && info?.platform === "windows" ? "block" : "none";
+  }
+  if (urlsBox) {
+    urlsBox.replaceChildren();
+    if (info?.desktopMode && webSettings.lanControlEnabled) {
+      urlsBox.style.display = "flex";
+      const remoteUrls = Array.isArray(info.remoteUrls) ? info.remoteUrls : [];
+      const webUrls = Array.isArray(info.webUrls) ? info.webUrls : [];
+      if (info.lastError) {
+        const errEl = document.createElement("p");
+        errEl.className = "lan-url-note is-error";
+        errEl.textContent = info.lastError;
+        urlsBox.appendChild(errEl);
+      }
+      if (remoteUrls.length) {
+        remoteUrls.forEach((url, idx) => {
+          const row = document.createElement("div");
+          row.className = "lan-url-row";
+          const meta = document.createElement("div");
+          meta.className = "lan-url-meta";
+          const label = document.createElement("span");
+          label.className = "lan-url-label";
+          label.textContent = idx === 0 ? "遥控控制地址（推荐手机打开）" : `备用遥控地址 #${idx + 1}`;
+          const code = document.createElement("code");
+          code.className = "lan-url-code";
+          code.textContent = url;
+          meta.append(label, code);
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn-pill lan-url-copy";
+          copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> 复制';
+          copyBtn.addEventListener("click", () => copyLanUrlText(url));
+          row.append(meta, copyBtn);
+          urlsBox.appendChild(row);
+        });
+        if (webUrls[0]) {
+          const hint = document.createElement("p");
+          hint.className = "lan-url-note";
+          hint.textContent = `完整网页端：${webUrls[0]}（同局域网设备仅可浏览与遥控播放，无法修改本机 Cookie 与系统设置）`;
+          urlsBox.appendChild(hint);
+        }
+      } else {
+        const emptyEl = document.createElement("p");
+        emptyEl.className = "lan-url-note";
+        emptyEl.textContent = `未检测到局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或有线局域网（端口 ${info.port || "37777"}）。`;
+        urlsBox.appendChild(emptyEl);
+      }
+    } else {
+      urlsBox.style.display = "none";
+    }
+  }
+  renderLanControlBanner();
 }
 
 async function fetchWebSettings() {
@@ -1642,6 +1824,16 @@ function redirectToConfigAuth(setupRequired = false) {
 function handleConfigAuthResponse(response, payload = null) {
   if (response.status !== 401) return false;
   redirectToConfigAuth(!!(payload && payload.setupRequired));
+  return true;
+}
+
+function handleLocalDownloadAuthResponse(response, payload = null) {
+  if (!response || response.status !== 401) return false;
+  const setupRequired = !!(payload && payload.setupRequired);
+  const next = encodeURIComponent(
+    window.location.pathname + window.location.search + window.location.hash,
+  );
+  window.location.href = `${API_ROOT}/${setupRequired ? "setup" : "login"}?next=${next}`;
   return true;
 }
 
@@ -1917,6 +2109,9 @@ async function requestLocalDownload(url) {
     },
   });
   const data = await response.json().catch(() => null);
+  if (handleLocalDownloadAuthResponse(response, data)) {
+    throw new Error((data && data.error) || "请先登录后再保存到本地目录");
+  }
   if (!response.ok || !data || data.error) {
     throw new Error((data && data.error) || "保存失败");
   }
@@ -6100,8 +6295,11 @@ async function enqueueDownloadURLs(urls) {
     headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
     body: JSON.stringify({ request_id: createDownloadRequestID(), songs }),
   });
-  const data = await response.json();
-  if (!response.ok || data.error) throw new Error(data.error || "加入队列失败");
+  const data = await response.json().catch(() => null);
+  if (handleLocalDownloadAuthResponse(response, data)) {
+    throw new Error((data && data.error) || "请先登录后再下载到本地目录");
+  }
+  if (!response.ok || !data || data.error) throw new Error((data && data.error) || "加入队列失败");
   void loadDownloadQueue();
   return data;
 }
@@ -6998,6 +7196,23 @@ async function saveCookies() {
         document.getElementById("setting-lyric-highlight-color")?.value,
         DEFAULT_LYRIC_HIGHLIGHT_COLOR,
       ),
+      closeToTray: document.getElementById("setting-close-to-tray")
+        ? !!document.getElementById("setting-close-to-tray").checked
+        : webSettings.closeToTray,
+      autoStart: document.getElementById("setting-auto-start")
+        ? !!document.getElementById("setting-auto-start").checked
+        : webSettings.autoStart,
+      startMinimized: document.getElementById("setting-start-minimized")
+        ? !!document.getElementById("setting-start-minimized").checked
+        : webSettings.startMinimized,
+      lanControlEnabled: document.getElementById("setting-lan-control-enabled")
+        ? !!document.getElementById("setting-lan-control-enabled").checked
+        : webSettings.lanControlEnabled,
+      normalizePlaybackVolume: document.getElementById(
+        "setting-normalize-playback-volume",
+      )
+        ? !!document.getElementById("setting-normalize-playback-volume").checked
+        : webSettings.normalizePlaybackVolume,
     });
   } catch (error) {
     setShortcutCaptureStatus(error.message, true);
@@ -8686,6 +8901,176 @@ document.addEventListener("pointerdown", resumeVideoGenAudioRouting, {
 document.addEventListener("keydown", resumeVideoGenAudioRouting, {
   capture: true,
 });
+
+const VOLUME_NORM_TARGET_RMS = 0.16;
+const VOLUME_NORM_SILENCE_RMS = 0.008;
+const VOLUME_NORM_MIN_GAIN = 0.35;
+const VOLUME_NORM_MAX_GAIN = 3.0;
+const VOLUME_NORM_TICK_MS = 100;
+const VOLUME_NORM_CACHE_LIMIT = 200;
+
+let volumeNormTimer = null;
+let volumeNormBuffer = null;
+let volumeNormTrackKey = "";
+let volumeNormEmaRms = 0;
+let volumeNormSamples = 0;
+let volumeNormCurrentGain = 1;
+const volumeNormTrackGainCache = new Map();
+
+function currentVolumeNormTrackKey() {
+  const audio = getCurrentAPlayerAudio();
+  if (!audio) return "";
+  const id = String(audio.custom_id || audio.original_id || "").trim();
+  const source = String(audio.source || audio.original_source || "").trim();
+  if (id || source) return `${source}:${id}`;
+  return String(audio.url || ap?.audio?.currentSrc || "").trim();
+}
+
+function resetVolumeNormalizerForTrack(trackKey) {
+  volumeNormTrackKey = trackKey || "";
+  volumeNormEmaRms = 0;
+  volumeNormSamples = 0;
+  const cached = trackKey ? volumeNormTrackGainCache.get(trackKey) : null;
+  volumeNormCurrentGain =
+    typeof cached === "number" && Number.isFinite(cached) ? cached : 1;
+  if (
+    webSettings.normalizePlaybackVolume &&
+    window.VideoGen &&
+    typeof window.VideoGen.setNormalizationGain === "function"
+  ) {
+    window.VideoGen.setNormalizationGain(volumeNormCurrentGain, 0.16);
+  }
+}
+
+function rememberVolumeNormTrackGain(trackKey, gain) {
+  if (!trackKey || !Number.isFinite(gain)) return;
+  if (
+    !volumeNormTrackGainCache.has(trackKey) &&
+    volumeNormTrackGainCache.size >= VOLUME_NORM_CACHE_LIMIT
+  ) {
+    const oldest = volumeNormTrackGainCache.keys().next().value;
+    if (oldest !== undefined) volumeNormTrackGainCache.delete(oldest);
+  }
+  volumeNormTrackGainCache.set(trackKey, gain);
+}
+
+function measureAnalyserRMS(analyser) {
+  if (!analyser) return 0;
+  const size = analyser.fftSize || 2048;
+  if (!volumeNormBuffer || volumeNormBuffer.length !== size) {
+    volumeNormBuffer = new Float32Array(size);
+  }
+  if (typeof analyser.getFloatTimeDomainData === "function") {
+    analyser.getFloatTimeDomainData(volumeNormBuffer);
+  } else {
+    const bytes = new Uint8Array(size);
+    analyser.getByteTimeDomainData(bytes);
+    for (let i = 0; i < size; i++) {
+      volumeNormBuffer[i] = (bytes[i] - 128) / 128;
+    }
+  }
+  let sumSquares = 0;
+  for (let i = 0; i < size; i++) {
+    const sample = volumeNormBuffer[i];
+    sumSquares += sample * sample;
+  }
+  return Math.sqrt(sumSquares / size);
+}
+
+function stepPlaybackVolumeNormalizer() {
+  if (!webSettings.normalizePlaybackVolume) return;
+  const videoGen = window.VideoGen;
+  if (!videoGen || !ap?.audio || ap.audio.paused || ap.audio.ended) return;
+
+  if (!videoGen._audioRoutingConnected && typeof videoGen.prepareAudioRouting === "function") {
+    videoGen.prepareAudioRouting({ resume: true });
+  }
+  if (!videoGen.analyser || typeof videoGen.setNormalizationGain !== "function") {
+    return;
+  }
+
+  const trackKey = currentVolumeNormTrackKey();
+  if (trackKey !== volumeNormTrackKey) {
+    resetVolumeNormalizerForTrack(trackKey);
+  }
+
+  const mediaVolume = ap.audio.muted ? 0 : Number(ap.audio.volume);
+  if (!Number.isFinite(mediaVolume) || mediaVolume < 0.02) return;
+
+  const measuredRms = measureAnalyserRMS(videoGen.analyser);
+  const sourceRms = measuredRms / mediaVolume;
+  if (!Number.isFinite(sourceRms) || sourceRms < VOLUME_NORM_SILENCE_RMS) {
+    return;
+  }
+
+  volumeNormSamples += 1;
+  const fastLock = volumeNormSamples <= 15;
+  const alpha = fastLock ? 0.28 : 0.06;
+  volumeNormEmaRms =
+    volumeNormEmaRms > 0
+      ? volumeNormEmaRms * (1 - alpha) + sourceRms * alpha
+      : sourceRms;
+
+  const desiredGain = Math.min(
+    VOLUME_NORM_MAX_GAIN,
+    Math.max(VOLUME_NORM_MIN_GAIN, VOLUME_NORM_TARGET_RMS / volumeNormEmaRms),
+  );
+  volumeNormCurrentGain = desiredGain;
+  videoGen.setNormalizationGain(desiredGain, fastLock ? 0.25 : 0.85);
+  if (volumeNormSamples >= 25 && trackKey) {
+    rememberVolumeNormTrackGain(trackKey, desiredGain);
+  }
+}
+
+function syncPlaybackVolumeNormalizer() {
+  const enabled = !!webSettings.normalizePlaybackVolume;
+  const videoGen = window.VideoGen;
+  if (videoGen && typeof videoGen.setVolumeNormalizationEnabled === "function") {
+    videoGen.setVolumeNormalizationEnabled(enabled);
+  }
+  if (enabled) {
+    const trackKey = currentVolumeNormTrackKey();
+    if (trackKey !== volumeNormTrackKey) {
+      resetVolumeNormalizerForTrack(trackKey);
+    } else if (
+      videoGen &&
+      typeof videoGen.setNormalizationGain === "function"
+    ) {
+      videoGen.setNormalizationGain(volumeNormCurrentGain, 0.2);
+    }
+    if (!volumeNormTimer) {
+      volumeNormTimer = setInterval(
+        stepPlaybackVolumeNormalizer,
+        VOLUME_NORM_TICK_MS,
+      );
+    }
+  } else {
+    if (volumeNormTimer) {
+      clearInterval(volumeNormTimer);
+      volumeNormTimer = null;
+    }
+  }
+}
+
+if (ap?.audio) {
+  ap.audio.addEventListener("loadedmetadata", () => {
+    const trackKey = currentVolumeNormTrackKey();
+    if (trackKey !== volumeNormTrackKey) {
+      resetVolumeNormalizerForTrack(trackKey);
+    }
+  });
+  ap.audio.addEventListener("play", () => {
+    if (webSettings.normalizePlaybackVolume) {
+      syncPlaybackVolumeNormalizer();
+    }
+  });
+}
+if (ap && typeof ap.on === "function") {
+  ap.on("listswitch", () => {
+    resetVolumeNormalizerForTrack(currentVolumeNormTrackKey());
+  });
+}
+syncPlaybackVolumeNormalizer();
 
 let lastTaskbarPlaybackState = "";
 
@@ -11354,8 +11739,11 @@ async function downloadWholeCollection(button) {
       headers: {"Content-Type":"application/json", "X-Requested-With":"XMLHttpRequest"},
       body: JSON.stringify({request_id:createDownloadRequestID(),kind:button.dataset.containerKind,id:button.dataset.containerId,source:button.dataset.containerSource || "",link:button.dataset.containerLink || "",creator:button.dataset.creator || "",embed:!!webSettings.embedDownload}),
     });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || "加入队列失败");
+    const data = await response.json().catch(() => null);
+    if (handleLocalDownloadAuthResponse(response, data)) {
+      throw new Error((data && data.error) || "请先登录后再下载到本地目录");
+    }
+    if (!response.ok || !data || data.error) throw new Error((data && data.error) || "加入队列失败");
     const skippedInvalid = Number(data.skipped_invalid) || 0;
     const skippedSongs = Array.isArray(data.skipped_songs) ? data.skipped_songs.filter(Boolean) : [];
     let skippedInvalidText = "";
