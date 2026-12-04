@@ -2310,8 +2310,24 @@ function isAppRoute(pathname) {
   return pathname === API_ROOT || pathname.startsWith(`${API_ROOT}/`);
 }
 
+let activeSearchType = null;
+
+function saveSelectedSources(type, root = document) {
+  if (!type || !window.SourceSelection) return;
+  try {
+    window.SourceSelection.save(type, root.querySelectorAll(".source-checkbox"), window.localStorage);
+  } catch (error) {
+    showToast("搜索源记忆失败", "浏览器本地存储不可用，刷新页面后选择可能不会保留。", "error");
+  }
+}
+
 function bindSourceSelectorButtons(root = document) {
   const checkboxes = root.querySelectorAll(".source-checkbox");
+  checkboxes.forEach((checkbox) => {
+    if (checkbox.dataset.sourceMemoryBound === "1") return;
+    checkbox.dataset.sourceMemoryBound = "1";
+    checkbox.addEventListener("change", () => saveSelectedSources(activeSearchType, root));
+  });
 
   const btnAll = document.getElementById("btn-all");
   if (btnAll) {
@@ -2319,6 +2335,7 @@ function bindSourceSelectorButtons(root = document) {
       checkboxes.forEach((cb) => {
         if (!cb.disabled) cb.checked = true;
       });
+      saveSelectedSources(activeSearchType, root);
     };
   }
 
@@ -2328,6 +2345,7 @@ function bindSourceSelectorButtons(root = document) {
       checkboxes.forEach((cb) => {
         if (!cb.disabled) cb.checked = false;
       });
+      saveSelectedSources(activeSearchType, root);
     };
   }
 }
@@ -4047,36 +4065,77 @@ document.addEventListener("DOMContentLoaded", function () {
 
 function toggleSearchType(type) {
   const checkboxes = document.querySelectorAll(".source-checkbox");
+  const initialSelection = activeSearchType === null;
+  const sourceSelector = document.getElementById("source-selector");
+  const explicitSelection =
+    sourceSelector?.dataset.selectedSourcesExplicit === "true";
+  const currentSelection = Array.from(checkboxes)
+    .filter((checkbox) => checkbox.checked)
+    .map((checkbox) => checkbox.value);
+  if (activeSearchType && activeSearchType !== type) saveSelectedSources(activeSearchType);
+
   const searchInput = document.getElementById("search-keyword");
   const placeholders = {
     song: "搜索歌曲、歌手，或直接粘贴分享链接",
     playlist: "搜索歌单、创建者，或直接粘贴歌单链接",
     album: "搜索专辑、歌手，或直接粘贴专辑链接",
   };
+  if (searchInput && placeholders[type]) searchInput.placeholder = placeholders[type];
 
-  if (searchInput && placeholders[type]) {
-    searchInput.placeholder = placeholders[type];
+  let restoredSelection = currentSelection;
+  if (window.SourceSelection) {
+    try {
+      restoredSelection = window.SourceSelection.restore(
+        type,
+        checkboxes,
+        window.localStorage,
+        initialSelection,
+        initialSelection && explicitSelection,
+      );
+    } catch (error) {
+      console.warn("Failed to restore search source selection:", error);
+    }
   }
+  activeSearchType = type;
 
-  checkboxes.forEach((cb) => {
-    let isSupported = true;
-    if (type === "playlist") {
-      isSupported = cb.dataset.playlistSupported === "true";
-    } else if (type === "album") {
-      isSupported = cb.dataset.albumSupported === "true";
-    }
-
-    if (type === "playlist" || type === "album") {
-      if (!isSupported) {
-        cb.disabled = true;
-        cb.checked = false;
-      } else {
-        cb.disabled = false;
+  // A bare /search URL has no sources for the server to use. If localStorage
+  // has a different selection, reload once with explicit sources so the result
+  // list and the restored checkboxes describe the same search.
+  if (
+    initialSelection &&
+    !explicitSelection &&
+    searchInput &&
+    String(urlPathWithoutTrailingSlash(window.location.pathname)) ===
+      `${urlPathWithoutTrailingSlash(API_ROOT)}/search` &&
+    new URL(window.location.href).searchParams.get("q")
+  ) {
+    let stored = null;
+    try {
+      stored = window.localStorage.getItem(window.SourceSelection.key(type));
+    } catch (_) {}
+    if (stored !== null && !sameSourceSelection(currentSelection, restoredSelection)) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("sources");
+      url.searchParams.set("sources_present", "1");
+      for (const source of restoredSelection) {
+        url.searchParams.append("sources", source);
       }
-    } else {
-      cb.disabled = false;
+      window.location.replace(url.toString());
     }
-  });
+  }
+}
+
+function sameSourceSelection(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+    return false;
+  }
+  const leftSorted = [...left].sort();
+  const rightSorted = [...right].sort();
+  return leftSorted.every((value, index) => value === rightSorted[index]);
+}
+
+function urlPathWithoutTrailingSlash(value) {
+  return String(value || "").replace(/\/+$/, "");
 }
 
 function goToRecommend() {
