@@ -112,7 +112,7 @@ function isLocalMusicSourceValue(source) {
 let webSettings = {
   embedDownload: true,
   downloadLyricsToLocal: false,
-  downloadToLocal: true,
+  webdavDirectOnly: false,
   downloadDir: "data/downloads",
   downloadFilenameTemplate: "{name} - {artist}",
   downloadTipDuration: DEFAULT_DOWNLOAD_TIP_DURATION,
@@ -124,6 +124,7 @@ let webSettings = {
   webdavPassword: "",
   webdavDir: "music-dl",
   disableFloatingLyrics: false,
+  bluetoothLyric: false,
   webPageSize: DEFAULT_WEB_PAGE_SIZE,
   cliPageSize: DEFAULT_CLI_PAGE_SIZE,
   autoCheckUpdate: true,
@@ -171,7 +172,7 @@ function normalizeWebSettings(raw) {
   const next = {
     embedDownload: true,
     downloadLyricsToLocal: false,
-    downloadToLocal: true,
+    webdavDirectOnly: false,
     downloadDir: "data/downloads",
     downloadFilenameTemplate: "{name} - {artist}",
     downloadTipDuration: DEFAULT_DOWNLOAD_TIP_DURATION,
@@ -183,6 +184,7 @@ function normalizeWebSettings(raw) {
     webdavPassword: "",
     webdavDir: "music-dl",
     disableFloatingLyrics: false,
+    bluetoothLyric: false,
     webPageSize: DEFAULT_WEB_PAGE_SIZE,
     cliPageSize: DEFAULT_CLI_PAGE_SIZE,
     autoCheckUpdate: true,
@@ -260,6 +262,9 @@ function normalizeWebSettings(raw) {
   if (typeof raw.webdavEnabled === "boolean") {
     next.webdavEnabled = raw.webdavEnabled;
   }
+  if (typeof raw.webdavDirectOnly === "boolean") {
+    next.webdavDirectOnly = raw.webdavDirectOnly;
+  }
   if (typeof raw.webdavUrl === "string" && raw.webdavUrl.trim() !== "") {
     next.webdavUrl = raw.webdavUrl.trim();
   }
@@ -277,6 +282,9 @@ function normalizeWebSettings(raw) {
   }
   if (typeof raw.disableFloatingLyrics === "boolean") {
     next.disableFloatingLyrics = raw.disableFloatingLyrics;
+  }
+  if (typeof raw.bluetoothLyric === "boolean") {
+    next.bluetoothLyric = raw.bluetoothLyric;
   }
   if (Number.isInteger(raw.webPageSize) && raw.webPageSize > 0) {
     next.webPageSize = Math.min(raw.webPageSize, 500);
@@ -842,7 +850,45 @@ function bindWebDAVSettingEvents() {
   toggle.addEventListener("change", () => {
     const fields = document.getElementById("webdav-settings-fields");
     if (fields) fields.style.display = toggle.checked ? "block" : "none";
+    syncDownloadTargetHint();
   });
+  const localToggle = document.getElementById("setting-webdav-direct-only");
+  if (localToggle && localToggle.dataset.bound !== "1") {
+    localToggle.dataset.bound = "1";
+    localToggle.addEventListener("change", syncDownloadTargetHint);
+  }
+  const webdavUrlInput = document.getElementById("setting-webdav-url");
+  if (webdavUrlInput && webdavUrlInput.dataset.bound !== "1") {
+    webdavUrlInput.dataset.bound = "1";
+    webdavUrlInput.addEventListener("input", syncDownloadTargetHint);
+  }
+}
+
+function syncDownloadTargetHint() {
+  const directToggle = document.getElementById("setting-webdav-direct-only");
+  const hint = document.getElementById("download-target-hint");
+  if (!hint) return;
+  // 「仅直传 WebDAV」开关（webdavDirectOnly）：开启后音频不落本地磁盘。
+  // WebDAV 未配置时开关不生效，下载保持原有本地保存 + 同步上传行为。
+  const directOnly = directToggle ? directToggle.checked : false;
+  const webdavToggle = document.getElementById("setting-webdav-enabled");
+  const webdavEnabled = webdavToggle ? webdavToggle.checked : false;
+  const webdavUrlInput = document.getElementById("setting-webdav-url");
+  const webdavUrl = webdavUrlInput ? webdavUrlInput.value.trim() : "";
+  const webdav = webdavEnabled && webdavUrl !== "";
+  if (directOnly && !webdav) {
+    hint.textContent = webdavEnabled
+      ? "[注意] WebDAV 服务器地址未填写，下载将回落到本地目录保存。"
+      : "[注意] 未启用 WebDAV，下载将回落到本地目录保存。";
+    return;
+  }
+  if (directOnly && webdav) {
+    hint.textContent = "当前配置：仅上传 WebDAV，不写入本地磁盘。";
+  } else if (webdav) {
+    hint.textContent = "当前配置：保存到本地目录，并同步上传 WebDAV。";
+  } else {
+    hint.textContent = "当前配置：仅保存到本地目录。";
+  }
 }
 
 function floatingLyricsEnabled() {
@@ -1452,6 +1498,12 @@ function applyWebSettings(settings) {
   if (embedToggle) {
     embedToggle.checked = webSettings.embedDownload;
   }
+  const webdavDirectOnlyToggle = document.getElementById(
+    "setting-webdav-direct-only",
+  );
+  if (webdavDirectOnlyToggle) {
+    webdavDirectOnlyToggle.checked = webSettings.webdavDirectOnly;
+  }
   const downloadLyricsToggle = document.getElementById(
     "setting-download-lyrics-to-local",
   );
@@ -1488,6 +1540,7 @@ function applyWebSettings(settings) {
   if (webdavDirInput) {
     webdavDirInput.value = webSettings.webdavDir;
   }
+  syncDownloadTargetHint();
   const sodaSignerUrlInput = document.getElementById("setting-soda-signer-url");
   if (sodaSignerUrlInput) {
     sodaSignerUrlInput.value = webSettings.sodaSignerUrl;
@@ -1540,6 +1593,15 @@ function applyWebSettings(settings) {
   if (floatingLyricsToggle) {
     floatingLyricsToggle.checked = !webSettings.disableFloatingLyrics;
   }
+  const bluetoothLyricToggle = document.getElementById(
+    "setting-bluetooth-lyric",
+  );
+  if (bluetoothLyricToggle) {
+    bluetoothLyricToggle.checked = !!webSettings.bluetoothLyric;
+  }
+  window.musicDlBluetoothLyricEnabled = !!webSettings.bluetoothLyric;
+  lastBluetoothLyricLine = "";
+  syncMediaSession();
   const normalizeVolumeToggle = document.getElementById(
     "setting-normalize-playback-volume",
   );
@@ -4052,7 +4114,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.addEventListener('click', async function(event) {
         const link = event.target.closest('.btn-download');
         if (!link) return;
-        if (!webSettings.downloadToLocal) return;
+        // 直传模式（仅上传 WebDAV 不落本地）由后端队列分支处理，前端统一入队。
         event.preventDefault();
         await handleDownloadClick(link);
     });
@@ -6404,8 +6466,20 @@ async function loadDownloadQueue(page = downloadQueuePage) {
         const statusClass = hasWarning ? "warning" : task.Status;
         const statusLabel = hasWarning ? "下载完成，有警告" : labels[task.Status] || "未知状态";
         const action = task.Status === "waiting" ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'cancel')">取消</button>` : ["failed","canceled"].includes(task.Status) ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'retry')">重试</button>` : "";
-        const reveal = ["success","skipped"].includes(task.Status) ? `<button type="button" class="btn-pill queue-reveal-button" data-reveal-download-queue="${task.ID}" onclick="revealDownloadFile('queue',${task.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>` : "";
-        return `<article class="queue-task"><div class="queue-task-main"><strong>${escapeHtml(task.Name || "未知歌曲")}</strong><span>${escapeHtml(task.Artist || "未知歌手")} · ${escapeHtml(task.Source)}</span><small>${escapeHtml(task.Error || task.Warning || task.Path || task.Directory || "")}</small></div><div class="queue-task-action"><span class="queue-status queue-status-${escapeHtml(statusClass)}">${statusLabel}</span><div class="queue-task-buttons">${reveal}${action}<button type="button" class="queue-delete-button" onclick="removeDownloadQueueTask(${task.ID})" title="删除任务" aria-label="删除任务：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button></div></div></article>`;
+        // reveal 按钮只在任务保存了真实本地路径时可用；直传任务 Path 为空、只有 RemotePath。
+        const hasLocalPath = ["success","skipped"].includes(task.Status) && !!String(task.Path || "").trim() && !String(task.Path).startsWith("WebDAV:");
+        const reveal = hasLocalPath ? `<button type="button" class="btn-pill queue-reveal-button" data-reveal-download-queue="${task.ID}" onclick="revealDownloadFile('queue',${task.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>` : "";
+        // 路径展示：本地与云端并存时两行分别展示（RemotePath 为云端，Path 为本地）
+        const pathParts = [];
+        if (String(task.RemotePath || "").trim() !== "") pathParts.push(task.RemotePath);
+        if (String(task.Path || "").trim() !== "") pathParts.push(task.Path);
+        const detail = task.Error || task.Warning || (pathParts.join(" | ") || (task.Status === "downloading"
+          ? (webSettings.webdavEnabled && webSettings.webdavDirectOnly && (webSettings.webdavUrl || "").trim() !== ""
+            ? "WebDAV:" + (webSettings.webdavDir || "") + "/…"
+            : (task.Directory || "") + "/…")
+          : task.Directory || ""));
+        const detailHTML = String(detail).split(" | ").map((s) => escapeHtml(s)).join("<br>");
+        return `<article class="queue-task"><div class="queue-task-main"><strong>${escapeHtml(task.Name || "未知歌曲")}</strong><span>${escapeHtml(task.Artist || "未知歌手")} · ${escapeHtml(task.Source)}</span><small>${detailHTML}</small></div><div class="queue-task-action"><span class="queue-status queue-status-${escapeHtml(statusClass)}">${statusLabel}</span><div class="queue-task-buttons">${reveal}${action}<button type="button" class="queue-delete-button" onclick="removeDownloadQueueTask(${task.ID})" title="删除任务" aria-label="删除任务：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button></div></div></article>`;
       }).join("") || '<div class="download-records-empty">暂无任务。选择歌曲后点击“批量下载”即可加入队列。</div>';
     }
     const pagination = document.getElementById("download-queue-pagination");
@@ -6641,7 +6715,8 @@ async function loadDownloadRecordsPage(page = 1) {
           : { className: "is-failed", icon: "fa-xmark", label: "失败" };
       const errHint = r.Error ? ` title="${escapeHtml(r.Error)}"` : "";
       const time = r.CreatedAt ? new Date(r.CreatedAt).toLocaleString() : "";
-      const reveal = ["success","skipped"].includes(r.Status)
+      // 直传 WebDAV 的记录没有本地文件路径，不显示「打开文件目录」
+      const reveal = ["success","skipped"].includes(r.Status) && r.LocalRevealable !== false && (String(r.RelPath || "").trim() !== "" || r.LocalRevealable === true)
         ? `<button type="button" class="download-record-reveal" data-reveal-download-record="${r.ID}" onclick="revealDownloadFile('record',${r.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(r.Name || "")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>`
         : '<span class="download-record-unavailable" title="没有可定位的下载文件">-</span>';
       html += `<tr${errHint}>
@@ -7173,6 +7248,8 @@ async function saveCookies() {
       downloadLyricsToLocal: !!document.getElementById(
         "setting-download-lyrics-to-local",
       )?.checked,
+      webdavDirectOnly: !!document.getElementById("setting-webdav-direct-only")
+        ?.checked,
       downloadDir: document.getElementById("setting-download-dir")?.value || "",
       downloadFilenameTemplate:
         document.getElementById("setting-download-filename-template")?.value ||
@@ -7194,6 +7271,8 @@ async function saveCookies() {
       disableFloatingLyrics: !document.getElementById(
         "setting-floating-lyrics",
       )?.checked,
+      bluetoothLyric: !!document.getElementById("setting-bluetooth-lyric")
+        ?.checked,
       webPageSize: parsePositiveInt(
         webPageSizeInput?.value,
         DEFAULT_WEB_PAGE_SIZE,
@@ -7562,6 +7641,7 @@ function floatPageNumClick() {
 let defaultDocumentTitle = document.title;
 let mediaSessionSyncTimer = 0;
 let mediaSessionSyncVersion = 0;
+let lastBluetoothLyricLine = "";
 const mediaSessionCoverCache = new Map();
 
 function mediaSessionControllerSupported() {
@@ -7791,6 +7871,33 @@ function shouldPreserveMediaSessionMetadata() {
   return !!ap?.list?.audios?.length;
 }
 
+// 车机蓝牙通常只读取系统媒体信息的 title/artist。开启后把当前歌词行放到
+// title，原歌曲信息放到 artist；默认关闭，避免影响普通媒体通知。
+function currentBluetoothLyricLine() {
+  if (!webSettings.bluetoothLyric) return "";
+  const node = document.querySelector(".aplayer-lrc-current");
+  if (!node) return "";
+  const text = String(node.textContent || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+}
+
+function bluetoothLyricMediaArtist(audio) {
+  const name = String(audio?.name || "").trim();
+  const artist = String(audio?.artist || "").trim();
+  if (!name) return artist;
+  return artist ? `${name} - ${artist}` : name;
+}
+
+function syncBluetoothLyricMediaSession() {
+  if (!webSettings.bluetoothLyric) return;
+  const line = currentBluetoothLyricLine();
+  if (line === lastBluetoothLyricLine) return;
+  lastBluetoothLyricLine = line;
+  syncMediaSession();
+}
+
 function updateMediaSessionMetadata(audio = getCurrentAPlayerAudio()) {
   if (!mediaSessionControllerSupported()) return;
 
@@ -7810,9 +7917,10 @@ function updateMediaSessionMetadata(audio = getCurrentAPlayerAudio()) {
     return;
   }
 
+  const lyricLine = currentBluetoothLyricLine();
   const metadata = {
-    title: audio.name || "music-dl",
-    artist: audio.artist || "",
+    title: lyricLine || audio.name || "music-dl",
+    artist: lyricLine ? bluetoothLyricMediaArtist(audio) : audio.artist || "",
   };
 
   if (audio.album) {
@@ -7983,6 +8091,7 @@ function bindMediaSessionAudioEvents() {
   ["play", "pause"].forEach((eventName) => {
     ap.audio.addEventListener(eventName, syncState);
   });
+  ap.audio.addEventListener("timeupdate", syncBluetoothLyricMediaSession);
   ap.audio.addEventListener("loadedmetadata", () => {
     syncMediaSession();
     scheduleMediaSessionSync(getCurrentAPlayerAudio(), 180);

@@ -1223,6 +1223,28 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		tempSong := &model.Song{ID: id, Source: source, Name: name, Artist: artist, Album: album, Cover: coverURL, Extra: extra}
 
 		if saveLocal {
+			if core.WebDAVConfigured(settings) && settings.WebDAVDirectOnly {
+				result, err := core.DownloadSongToWebDAVOnly(tempSong, embedMeta, embedMeta, settings.DownloadFilenameTemplate)
+				if err != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+					return
+				}
+				remoteDir := strings.Trim(strings.TrimSpace(settings.WebDAVDir), "/")
+				payload := gin.H{
+					"status":      "ok",
+					"saved":       false,
+					"webdav":      true,
+					"filename":    result.Filename,
+					"remote_path": "WebDAV:" + remoteDir + "/" + result.Filename,
+					"skipped":     result.Skipped,
+				}
+				if result.Warning != "" {
+					payload["warning"] = result.Warning
+				}
+				c.JSON(http.StatusOK, payload)
+				return
+			}
+
 			// 加载 SQLite 去重集合。
 			allSongsSet, _ := core.LoadDownloadDedupSet()
 			// 旧记录只存了歌名+歌手、没有文件路径，先用本地曲库索引反查一次：
@@ -1242,6 +1264,12 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			if !result.Skipped && core.WebDAVConfigured(settings) {
 				if err := core.UploadSongToWebDAV(settings, result.Filename, result.Data); err != nil {
 					webdavError = err.Error()
+				} else if strings.TrimSpace(result.Lyric) != "" && settings.DownloadLyricsToLocal {
+					// 与批量队列双写行为对齐：单曲保存本地时也同步上传 .lrc sidecar
+					lrcName := strings.TrimSuffix(result.Filename, path.Ext(result.Filename)) + ".lrc"
+					if err := core.UploadLyricToWebDAV(settings, lrcName, result.Lyric); err != nil {
+						webdavError = "WebDAV lyric: " + err.Error()
+					}
 				}
 			}
 
@@ -1596,8 +1624,19 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		if records == nil {
 			records = []core.DownloadRecord{}
 		}
+		// 旧版本记录 RelPath 为空，靠去重表兑底反查路径（ResolveDownloadRecordRelPath）。
+		// 后端明确告知每条记录能否本地定位，前端不再自行用 RelPath 判空
+		// （否则旧记录的「打开文件目录」按钮会被误隐藏）。
+		type recordView struct {
+			core.DownloadRecord
+			LocalRevealable bool `json:"localRevealable"`
+		}
+		views := make([]recordView, 0, len(records))
+		for _, r := range records {
+			views = append(views, recordView{DownloadRecord: r, LocalRevealable: core.DownloadRecordLocalRevealable(r)})
+		}
 		c.JSON(200, gin.H{
-			"records":     records,
+			"records":     views,
 			"page":        page,
 			"page_size":   pageSize,
 			"total":       total,
