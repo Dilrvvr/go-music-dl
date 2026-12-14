@@ -28,7 +28,30 @@
                         <span class="setting-switch" aria-hidden="true"></span>
                         <span class="setting-toggle-text">远程访问需要密码</span>
                     </label>
-                    <p class="setting-hint">开启后，任何人访问本站（搜索、播放、下载、歌单）都需要先用管理员账号登录。适合把服务暴露到公网或未信任网络时使用；关闭时仅系统设置与 Cookie 需要登录。账号密码沿用管理员账号（首次启动终端里的 setup token 创建）。</p>
+                    <p class="setting-hint">开启后全站需管理员登录；关闭时仅设置与 Cookie 需登录。与下方 AI 密钥开关互不依赖。<strong>切换需再次输入管理员密码。</strong></p>
+                </div>
+                <div class="cookie-item setting-item">
+                    <label class="setting-toggle" for="setting-ai-token-required">
+                        <input type="checkbox" id="setting-ai-token-required">
+                        <span class="setting-switch" aria-hidden="true"></span>
+                        <span class="setting-toggle-text">AI 接口需要密钥</span>
+                    </label>
+                    <p class="setting-hint">开启后 AI 专属接口（/api/ai/*、/llms.txt）需带密钥，网页不受影响；可与全站密码独立开启。<strong>切换需再次输入管理员密码。</strong></p>
+                </div>
+                <div id="ai-token-section" class="cookie-item setting-item" style="display: none;">
+                    <div class="settings-section-heading">
+                        <span class="settings-section-icon"><i class="fa-solid fa-key"></i></span>
+                        <span>
+                            <strong>AI 访问密钥</strong>
+                            <small>供 AI 客户端调用接口，独立于管理员密码</small>
+                        </span>
+                    </div>
+                    <p class="setting-hint">AI 客户端在请求头带 <code>Authorization: Bearer &lt;密钥&gt;</code> 或 <code>X-API-Key</code> 访问 AI 接口。查看、刷新需再次输入管理员密码，刷新后旧密钥失效。</p>
+                    <div class="ai-token-actions">
+                        <button type="button" class="btn-pill" onclick="requestAIToken('view')"><i class="fa-solid fa-eye"></i> 查看密钥</button>
+                        <button type="button" class="btn-pill btn-pill-danger" onclick="requestAIToken('refresh')"><i class="fa-solid fa-rotate"></i> 刷新密钥</button>
+                    </div>
+                    <div id="ai-token-value" class="ai-token-value" style="display: none;"></div>
                 </div>
                 <div class="cookie-item setting-item">
                     <label class="setting-toggle" for="setting-floating-lyrics">
@@ -558,20 +581,21 @@
     </div>
 </div>
 
-<div id="appUpdateModal" class="modal-overlay" style="z-index: 1008;">
+<div id="appUpdateModal" class="modal-overlay" style="z-index: 10021;">
     <div class="modal app-update-modal">
         <div class="modal-header">
             <div>
                 <h3 id="appUpdateTitle">检查更新</h3>
                 <p id="appUpdateSummary" class="app-update-summary">正在读取 GitHub 版本信息</p>
             </div>
-            <div class="modal-close" onclick="closeUpdateModal()"><i class="fa-solid fa-xmark"></i></div>
+            <button type="button" class="modal-close" aria-label="关闭更新窗口" onclick="closeUpdateModal()"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="modal-body">
-            <span id="updateCheckStatus" class="setting-inline-status"></span>
+            <span id="updateCheckStatus" class="setting-inline-status" role="status"></span>
             <div class="update-modal-actions">
-                <button type="button" class="btn-pill btn-pill-dl" onclick="closeUpdateModal()">关闭</button>
+                <button type="button" id="appUpdateCloseBtn" class="btn-pill btn-pill-dl" onclick="closeUpdateModal()">关闭</button>
                 <button type="button" id="appUpdateOpenRepoBtn" class="btn-pill btn-pill-primary" onclick="openLatestUpdatePage('release')"><i class="fa-solid fa-arrow-up-right-from-square"></i> 打开发布页</button>
+                <button type="button" id="appUpdateInstallBtn" class="btn-pill btn-pill-primary" hidden onclick="installUpdateFromModal()"><i class="fa-solid fa-download"></i> 下载并安装</button>
             </div>
         </div>
     </div>
@@ -718,6 +742,29 @@
             </div>
             <div id="playback-history-list" class="utility-modal-list playback-history-list"></div>
             <nav id="playback-history-pagination" class="utility-modal-pagination" aria-label="播放历史分页"></nav>
+        </div>
+    </div>
+</div>
+
+<!-- 敏感操作二次密码确认 -->
+<div id="passwordConfirmModal" class="modal-overlay" style="z-index: 1100;">
+    <div class="modal app-update-modal">
+        <div class="modal-header">
+            <div>
+                <h3 id="pwdConfirmTitle">请输入管理员密码</h3>
+                <p id="pwdConfirmDesc" class="app-update-summary">此操作需要再次验证身份</p>
+            </div>
+            <div class="modal-close" onclick="closePasswordConfirm()"><i class="fa-solid fa-xmark"></i></div>
+        </div>
+        <div class="modal-body">
+            <label class="auth-field">
+                <span>管理员密码</span>
+                <input type="password" id="pwdConfirmInput" autocomplete="current-password" placeholder="请输入管理员密码">
+            </label>
+            <p id="pwdConfirmError" class="error-msg auth-error" style="display: none;"></p>
+            <button type="button" class="search-btn auth-submit" onclick="submitPasswordConfirm()">
+                <i class="fa-solid fa-check"></i> 确认
+            </button>
         </div>
     </div>
 </div>
