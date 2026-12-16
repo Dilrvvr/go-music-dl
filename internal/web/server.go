@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -44,14 +46,7 @@ type importCollectionMeta struct {
 }
 
 func defaultSourcesForSearchType(searchType string) []string {
-	switch searchType {
-	case "playlist":
-		return core.GetPlaylistSourceNames()
-	case "album":
-		return core.GetAlbumSourceNames()
-	default:
-		return core.GetDefaultSourceNames()
-	}
+	return core.DefaultSourcesForSearchType(searchType)
 }
 
 func collectionLabelForSearchType(searchType string) string {
@@ -118,6 +113,8 @@ func publicWebSettings() core.WebSettings {
 // webSettingsPayload 在公开设置上追加运行时状态（不落库）：本机签名器是否可用及局域网控制状态。
 type webSettingsPayload struct {
 	core.WebSettings
+	AppDownloadDir           string                                `json:"appDownloadDir,omitempty"`
+	IOSFiles                 bool                                  `json:"iosFiles,omitempty"`
 	SodaLocalSignerAvailable bool                                  `json:"sodaLocalSignerAvailable"`
 	AudioQualityChoices      map[string][]model.AudioQualityOption `json:"audioQualityChoices"`
 	AudioQualityOptions      map[string][]model.AudioQualityOption `json:"audioQualityOptions"`
@@ -126,15 +123,22 @@ type webSettingsPayload struct {
 }
 
 func publicWebSettingsPayload() webSettingsPayload {
-	qualityChoices := core.GetAllAudioQualityChoices()
-	qualityOptions, qualityWarnings := core.GetAllAudioQualityOptions()
+	payload := localWebSettingsPayload()
+	payload.AudioQualityOptions, payload.AudioQualityWarnings = core.GetAllAudioQualityOptions()
+	return payload
+}
+
+// The local form must not wait for remote music providers to verify cookies.
+func localWebSettingsPayload() webSettingsPayload {
 	payload := webSettingsPayload{
 		WebSettings:              publicWebSettings(),
+		IOSFiles:                 runtime.GOOS == "ios",
 		SodaLocalSignerAvailable: core.LocalSodaSignerAvailable(),
-		AudioQualityChoices:      qualityChoices,
-		AudioQualityOptions:      qualityOptions,
-		AudioQualityWarnings:     qualityWarnings,
+		AudioQualityChoices:      core.GetAllAudioQualityChoices(),
 		LanControl:               CurrentLanControlInfo(),
+	}
+	if dir := core.DownloadDirOrDefault(""); filepath.ToSlash(dir) != core.DefaultWebDownloadDir {
+		payload.AppDownloadDir = filepath.ToSlash(dir)
 	}
 	return payload
 }
@@ -533,8 +537,8 @@ func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist,
 		"AllSources":              allSrc,
 		"DefaultSources":          defaultSourcesForSearchType(searchType),
 		"SongDefaultSources":      core.GetDefaultSourceNames(),
-		"PlaylistDefaultSources":  core.GetPlaylistSourceNames(),
-		"AlbumDefaultSources":     core.GetAlbumSourceNames(),
+		"PlaylistDefaultSources":  defaultSourcesForSearchType("playlist"),
+		"AlbumDefaultSources":     defaultSourcesForSearchType("album"),
 		"SourceDescriptions":      desc,
 		"CookieCaptureHints":      cookieCaptureHints(),
 		"Selected":                selected,
@@ -602,6 +606,9 @@ func StartDesktop(port string) {
 }
 
 func StartWithOptions(port string, opts StartOptions) {
+	if opts.DesktopMode || os.Getenv("MUSIC_DL_DESKTOP_EXE") != "" {
+		core.ConfigureAppDownloads()
+	}
 	RoutePrefix = NormalizeBasePath(opts.BasePath)
 	localDownloadAuthBypass.Store(opts.DisableAuth)
 	core.CM.Load()
@@ -709,6 +716,10 @@ func StartWithOptions(port string, opts StartOptions) {
 	})
 
 	api.GET("/settings", func(c *gin.Context) {
+		if runtime.GOOS == "ios" && c.Query("local") == "1" {
+			c.JSON(http.StatusOK, localWebSettingsPayload())
+			return
+		}
 		c.JSON(200, publicWebSettingsPayload())
 	})
 	configAPI.POST("/settings", func(c *gin.Context) {

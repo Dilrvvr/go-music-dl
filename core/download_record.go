@@ -3,6 +3,7 @@ package core
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -279,11 +280,22 @@ func stripControl(value string) string {
 
 // DownloadDirOrDefault 返回实际使用的下载目录（空值回落到默认目录）。
 func DownloadDirOrDefault(outDir string) string {
+	if runtime.GOOS == "ios" {
+		// Saved settings and queued tasks can predate the iOS directory fix.
+		dir, _ := iosDownloadDir(outDir)
+		return dir
+	}
 	dir := strings.TrimSpace(outDir)
 	if dir == "" {
 		dir = DefaultWebDownloadDir
 	}
-	return filepath.Clean(dir)
+	dir = filepath.Clean(dir)
+	if filepath.ToSlash(dir) == DefaultWebDownloadDir {
+		if appDir := appDownloadDir.Load(); appDir != nil {
+			return *appDir
+		}
+	}
+	return dir
 }
 
 // inspectDownloadFile 返回文件是否存在以及判断是否明确。权限错误、临时 I/O

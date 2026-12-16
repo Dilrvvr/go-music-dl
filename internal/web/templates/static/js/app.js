@@ -1140,45 +1140,31 @@ function applyThemeAppearance(appearance = webSettings) {
   const rgb = [1, 3, 5].map((offset) =>
     Number.parseInt(accent.slice(offset, offset + 2), 16),
   );
-  const strongRGB = rgb.map((channel) => Math.round(channel * 0.82));
-  const deepRGB = rgb.map((channel) => Math.round(channel * 0.7));
-  const lightRGB = rgb.map((channel) => Math.round(channel + (255 - channel) * 0.24));
+  // WebView 110 accepts color-mix() in a custom property but drops the
+  // entire gradient when a button or the title actually uses that property.
+  const mix = (weight, target = 0) =>
+    rgb.map((channel) => Math.round(channel * weight + target * (1 - weight))).join(", ");
+  const strongRGB = mix(0.82);
+  const deepRGB = mix(0.7);
+  const lightRGB = mix(0.76, 255);
 
   root.dataset.theme = theme;
   root.dataset.themeMode = themeMode;
   root.style.colorScheme = theme;
   root.style.setProperty("--primary-color", accent);
   root.style.setProperty("--primary-rgb", rgb.join(", "));
-  root.style.setProperty("--primary-strong-rgb", strongRGB.join(", "));
-  root.style.setProperty("--primary-deep-rgb", deepRGB.join(", "));
-  root.style.setProperty("--primary-light-rgb", lightRGB.join(", "));
-  root.style.setProperty(
-    "--primary-strong",
-    `color-mix(in srgb, ${accent} 82%, #000)`,
-  );
-  root.style.setProperty(
-    "--primary-deep",
-    `color-mix(in srgb, ${accent} 70%, #000)`,
-  );
-  root.style.setProperty(
-    "--primary-light",
-    `color-mix(in srgb, ${accent} 76%, #fff)`,
-  );
-  root.style.setProperty(
-    "--primary-soft",
-    `color-mix(in srgb, ${accent} 18%, #fff)`,
-  );
-  root.style.setProperty(
-    "--primary-faint",
-    `color-mix(in srgb, ${accent} 8%, #fff)`,
-  );
-  root.style.setProperty(
-    "--primary-border",
-    `color-mix(in srgb, ${accent} 34%, #fff)`,
-  );
+  root.style.setProperty("--primary-strong-rgb", strongRGB);
+  root.style.setProperty("--primary-deep-rgb", deepRGB);
+  root.style.setProperty("--primary-light-rgb", lightRGB);
+  root.style.setProperty("--primary-strong", `rgb(${strongRGB})`);
+  root.style.setProperty("--primary-deep", `rgb(${deepRGB})`);
+  root.style.setProperty("--primary-light", `rgb(${lightRGB})`);
+  root.style.setProperty("--primary-soft", `rgb(${mix(0.18, 255)})`);
+  root.style.setProperty("--primary-faint", `rgb(${mix(0.08, 255)})`);
+  root.style.setProperty("--primary-border", `rgb(${mix(0.34, 255)})`);
   root.style.setProperty(
     "--primary-gradient",
-    `linear-gradient(135deg, color-mix(in srgb, ${accent} 72%, #fff) 0%, color-mix(in srgb, ${accent} 88%, #000) 100%)`,
+    `linear-gradient(135deg, rgb(${mix(0.72, 255)}) 0%, rgb(${mix(0.88)}) 100%)`,
   );
   root.style.setProperty("--lyric-highlight-color", lyricHighlight);
 
@@ -1549,9 +1535,15 @@ function applyWebSettings(settings) {
   if (downloadLyricsToggle) {
     downloadLyricsToggle.checked = webSettings.downloadLyricsToLocal;
   }
-  webSettings.audioQualityDefaults = populateAudioQualityDefaults(
+  const selectedDefaults = populateAudioQualityDefaults(
     webSettings.audioQualityDefaults,
   );
+  if (settings?.iosFiles && !settings.audioQualityOptions) {
+    const hint = document.getElementById("setting-default-audio-quality-hint");
+    if (hint) hint.textContent = "正在后台查询可用音质，其他设置可正常使用。";
+  } else {
+    webSettings.audioQualityDefaults = selectedDefaults;
+  }
 
   const webdavEnabledToggle = document.getElementById(
     "setting-webdav-enabled",
@@ -1608,6 +1600,30 @@ function applyWebSettings(settings) {
   const dirInput = document.getElementById("setting-download-dir");
   if (dirInput) {
     dirInput.value = webSettings.downloadDir;
+    if (settings?.appDownloadDir && !settings.iosFiles) {
+      const dir = settings.appDownloadDir;
+      const preset = document.getElementById("setting-download-dir-preset");
+      if (preset && !preset.querySelector("[data-app-default]")) {
+        const option = new Option("系统默认：" + dir, dir);
+        option.dataset.appDefault = "1";
+        preset.options[0] = option;
+        DOWNLOAD_DIR_PRESETS.add(dir);
+      }
+      dirInput.placeholder = dir;
+      const hint = document.getElementById("setting-download-dir-hint");
+      if (hint) hint.textContent = "默认目录为 " + dir + "。也可以填写其他有写入权限的音乐目录。";
+    }
+    if (settings?.iosFiles) {
+      dirInput.placeholder = "Downloads";
+      const control = dirInput.closest(".download-dir-control");
+      if (control) {
+        control.style.gridTemplateColumns = "minmax(0, 1fr)";
+        control.querySelector("select")?.remove();
+        control.querySelector('[onclick="pickDownloadFolder()"]')?.remove();
+      }
+      const hint = document.getElementById("setting-download-dir-hint");
+      if (hint) hint.textContent = "在「文件」App → 浏览 → 我的 iPhone/iPad → MusicDL 中查看。填写相对目录，例如 Downloads 或 Downloads/音乐。";
+    }
   }
   bindDownloadDirPresetEvents();
   syncDownloadDirPresetFromInput();
@@ -1913,11 +1929,46 @@ function syncDesktopAndLanSettingsUI() {
   renderLanControlBanner();
 }
 
-async function fetchWebSettings() {
+// Only retry reads while iOS restores the in-process loopback server.
+async function fetchConfigRead(path, signal) {
+  const localIOS = useIOSMediaPlayback && isLoopbackPageHost();
+  const url = API_ROOT + path + (localIOS && path === "/settings" ? "?local=1" : "");
+  const delays = localIOS ? [150, 350, 700, 1200] : [];
+  for (let i = 0; ; i++) {
+    try {
+      return await fetch(url, { signal, headers: { Accept: "application/json" } });
+    } catch (error) {
+      if (signal?.aborted || error.name === "AbortError" || i >= delays.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delays[i]));
+      if (signal?.aborted) throw error;
+    }
+  }
+}
+
+async function refreshConfigQuality(sequence) {
   try {
     const response = await fetch(API_ROOT + "/settings");
+    if (!response.ok) throw new Error("音质查询失败");
+    const payload = await response.json();
+    if (sequence !== systemConfigLoadSequence) return;
+    // Do not overwrite fields edited while the providers were responding.
+    const selected = readAudioQualityDefaultsFromForm();
+    applyAudioQualityRuntimeOptions(payload);
+    populateAudioQualityDefaults({...webSettings.audioQualityDefaults, ...selected});
+  } catch (_) {
+    if (sequence !== systemConfigLoadSequence) return;
+    const hint = document.getElementById("setting-default-audio-quality-hint");
+    if (hint) hint.textContent = "暂时无法查询可用音质，已保留原设置。";
+  }
+}
+
+async function fetchWebSettings() {
+  const sequence = systemConfigLoadSequence;
+  try {
+    const response = await fetchConfigRead("/settings");
     if (!response.ok) return;
     const data = await response.json();
+    if (sequence !== systemConfigLoadSequence) return;
     applyWebSettings(data);
   } catch (_) {}
 }
@@ -6710,7 +6761,7 @@ async function revealDownloadFile(kind, id) {
     if (!response.ok || payload.error) {
       throw new Error(payload.error || "当前环境无法定位下载文件");
     }
-    showToast("已在文件管理器中定位", payload.path || "下载文件", "success", 3500);
+    showDownloadLocation(payload, "下载文件", "已在文件管理器中定位");
   } catch (error) {
     showToast(
       "无法打开文件目录",
@@ -6749,11 +6800,10 @@ async function revealLocalMusicFileFromButton(button) {
     if (!response.ok || payload.error) {
       throw new Error(payload.error || "当前环境无法定位本地音乐文件");
     }
-    showToast(
+    showDownloadLocation(
+      payload,
+      card?.dataset.name || "本地音乐",
       "已在文件管理器中定位",
-      payload.path || card?.dataset.name || "本地音乐",
-      "success",
-      3500,
     );
   } catch (error) {
     showToast(
@@ -7160,6 +7210,14 @@ async function pickDownloadFolder() {
 
 let openDownloadDirectoryInFlight = false;
 
+function showDownloadLocation(payload, fallback, title) {
+  if (payload.opened === false) {
+    showToast("请在系统文件管理器中查看", payload.path || fallback, "info", 8000);
+    return;
+  }
+  showToast(payload.opened ? "已打开下载目录" : title, payload.path || fallback, "success", 4000);
+}
+
 async function openDownloadDirectory() {
   if (openDownloadDirectoryInFlight) return;
   openDownloadDirectoryInFlight = true;
@@ -7184,12 +7242,7 @@ async function openDownloadDirectory() {
     if (!response.ok) {
       throw new Error(payload.error || "当前环境无法打开下载目录");
     }
-    showToast(
-      "已打开下载目录",
-      payload.path || webSettings.downloadDir,
-      "success",
-      4000,
-    );
+    showDownloadLocation(payload, webSettings.downloadDir, "已打开下载目录");
   } catch (error) {
     showToast(
       "无法打开下载目录",
@@ -7365,11 +7418,8 @@ async function openSystemConfig(initialTab = "general") {
 
   try {
     const [cookiesResponse, settingsResponse] = await Promise.all([
-      fetch(API_ROOT + "/cookies", {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      }),
-      fetch(API_ROOT + "/settings", { signal: controller.signal }),
+      fetchConfigRead("/cookies", controller.signal),
+      fetchConfigRead("/settings", controller.signal),
     ]);
     const cookies = await cookiesResponse.json().catch(() => null);
     const settings = await settingsResponse.json().catch(() => null);
@@ -7386,6 +7436,9 @@ async function openSystemConfig(initialTab = "general") {
     syncSavedCookieBaselines(cookies || {});
     bindSettingsTabs();
     setAuthFloatLoggedIn(true);
+    if (settings?.iosFiles && !settings.audioQualityOptions) {
+      void refreshConfigQuality(requestSequence);
+    }
   } catch (error) {
     if (
       requestSequence !== systemConfigLoadSequence ||
@@ -7573,7 +7626,10 @@ async function saveCookies() {
         DEFAULT_DOWNLOAD_TIP_DURATION,
       ),
       defaultAudioQuality: normalizeAudioQuality(webSettings.defaultAudioQuality),
-      audioQualityDefaults: readAudioQualityDefaultsFromForm(),
+      audioQualityDefaults: {
+        ...(useIOSMediaPlayback && isLoopbackPageHost() ? webSettings.audioQualityDefaults : {}),
+        ...readAudioQualityDefaultsFromForm(),
+      },
       webdavEnabled: !!document.getElementById("setting-webdav-enabled")
         ?.checked,
       webdavUrl: document.getElementById("setting-webdav-url")?.value || "",
@@ -7677,6 +7733,8 @@ async function saveCookies() {
   });
   const changedCookieSources = changedCookieAudioQualitySources(data);
 
+  // Ignore a background quality lookup that used the previous cookies.
+  systemConfigLoadSequence++;
   setSystemConfigLoading(true, "正在探测可用音质...");
   try {
     const [cookiesResponse, settingsResponse] = await (async () => {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -615,7 +616,7 @@ func normalizeWebAuthSettings(settings WebAuthSettings) WebAuthSettings {
 }
 
 func normalizeWebDownloadDir(dir string) string {
-	cleaned := filepath.Clean(dir)
+	cleaned := DownloadDirOrDefault(dir)
 	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, `\\`) {
 		return cleaned
 	}
@@ -667,6 +668,11 @@ func GetWebSettings() WebSettings {
 }
 
 func SaveWebSettings(settings WebSettings) error {
+	if runtime.GOOS == "ios" {
+		if _, err := iosDownloadDir(settings.DownloadDir); err != nil {
+			return err
+		}
+	}
 	if err := ensureConfigDB(); err != nil {
 		return err
 	}
